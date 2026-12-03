@@ -3,7 +3,7 @@
 // globals. Needs MIN_GAP_BP from common.js.
 
 const BASES = ['A', 'C', 'G', 'T'];
-const ALLELE_FRAC = 0.2;   // lowest allele frequency the variant scan keeps (the cutoff menu filters these)
+const ALLELE_FRAC = 0.1;   // lowest allele frequency the variant scan keeps (= the lowest choice in the cutoff menu)
 const MIN_CLIP_BP = 20;    // soft clips at least this long count as "clipped" for the pile-up marker
 const MIN_VAR_DEPTH = 5;   // variant calls: minimum depth
 const MIN_ALT_READS = 3;   // variant calls / clip marker: minimum supporting reads

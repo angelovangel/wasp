@@ -68,8 +68,15 @@ Depth: keep enough reads for about this depth on the reference (estimated from t
         <div id="output">
             <p id="initial-message" class="text-muted">
                 Choose your files and click 'Run', <b>no data leaves the browser.</b> Hover over an input for the file formats it takes.<br>
-                <button id="demo-btn" type="button" class="btn btn-outline-primary btn-sm mt-2">Load demo data</button>
-                <span class="small">two annotated plasmids (GenBank), nanopore reads (~200 per sample)</span>
+                <span class="d-inline-flex align-items-center gap-2 mt-2">
+                    <select id="demo-select" class="form-select form-select-sm w-auto" aria-label="Demo data set">
+                        <option value="illumina">Illumina: 16S rRNA gene</option>
+                        <option value="pacbio">PacBio HiFi: indels, het variants</option>
+                        <option value="ont">ONT: plasmids</option>
+                    </select>
+                    <button id="demo-btn" type="button" class="btn btn-outline-primary btn-sm">Load demo data</button>
+                </span>
+                <br><span id="demo-note" class="small"></span>
             </p>
         </div>
         

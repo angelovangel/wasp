@@ -1511,29 +1511,56 @@ for (const id of ["ref", "query"]) {
     mark();
 }
 
-// --- DEMO DATA: fetch the files in demo/ and put them in the inputs, as if chosen by hand ---
-const DEMO = { ref: ["plasmids.gbk"], query: ["sample22.fastq.gz", "sample23.fastq.gz"] };
-document.getElementById("demo-btn").addEventListener("click", async (e) => {
-    const btn = e.currentTarget, label = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "Loading…";
+// --- DEMO DATA: simulated data sets in demo/ (demo/simulate.py; truth.tsv lists the variants).
+// The chosen set's files are fetched and put in the inputs, as if chosen by hand.
+const DEMOS = {
+    illumina: {
+        ref: ["illumina/16S_rrsA.fasta"],
+        query: [1, 2, 3, 4, 5, 6].flatMap(i => [`illumina/16S_S${i}_R1.fastq.gz`, `illumina/16S_S${i}_R2.fastq.gz`]),
+        preset: "sr",
+        note: "E. coli 16S rRNA gene (rrsA), 6 samples of 2 × 150 bp read pairs at ~240x: a SNP in most samples, and minor SNPs at 10–50% that differ by sample (set the min allele frequency to 0.1 to see them all)",
+    },
+    pacbio: {
+        ref: ["pacbio/MG1655_lac_region.gbk"], query: ["pacbio/strainA.fastq.gz", "pacbio/mixAB.fastq.gz"], preset: "map-hifi",
+        note: "30 kb of E. coli K-12 around the lac operon (annotated), HiFi reads at ~50x: strain A (SNPs and indels), and a 50/50 mix of strains A and B, which adds 'het' SNPs and indels at ~50%, including a 299 bp deletion",
+    },
+    ont: {
+        ref: ["ont/plasmids.gbk"], query: ["ont/barcode01.fastq.gz", "ont/barcode02.fastq.gz", "ont/barcode03.fastq.gz", "ont/barcode04.fastq.gz"], preset: "map-ont",
+        note: "two invented, annotated plasmids (pSIM1, pSIM2), 4 nanopore barcodes at ~125x: two pSIM1 clones with different variants, pSIM2, and both plasmids together; 2 SNPs and a 1 bp deletion per plasmid",
+    },
+};
+const demoSelect = document.getElementById("demo-select"), demoBtn = document.getElementById("demo-btn");
+const showDemoNote = () => {
+    document.getElementById("demo-note").textContent = `Simulated: ${DEMOS[demoSelect.value].note}.`;
+    demoBtn.disabled = false;
+    demoBtn.textContent = "Load demo data";
+};
+demoSelect.addEventListener("change", showDemoNote);
+showDemoNote();
+demoBtn.addEventListener("click", async () => {
+    const demo = DEMOS[demoSelect.value], label = demoBtn.textContent;
+    demoBtn.disabled = true;
+    demoBtn.textContent = "Loading…";
     try {
-        for (const [id, names] of Object.entries(DEMO)) {
+        for (const id of ["ref", "query"]) {
             const dt = new DataTransfer();
-            for (const name of names) {
-                const res = await fetch(`demo/${name}`);
-                if (!res.ok) throw new Error(`demo/${name}: ${res.status} ${res.statusText}`);
-                dt.items.add(new File([await res.blob()], name));
+            for (const path of demo[id]) {
+                const res = await fetch(`demo/${path}`, { cache: 'no-cache' }); // check with the server: demo files get regenerated
+                if (!res.ok) throw new Error(`demo/${path}: ${res.status} ${res.statusText}`);
+                dt.items.add(new File([await res.blob()], path.split('/').pop()));
             }
             const el = document.getElementById(id);
             el.files = dt.files;
             el.dispatchEvent(new Event("change"));
         }
-        document.getElementById("preset").value = "map-ont";
-        btn.textContent = "Demo data loaded";
+        document.getElementById("preset").value = demo.preset;
+        // use all reads (the default target depth would subsample the deeper sets)
+        document.getElementById("sample-mode").value = "pct";
+        document.getElementById("sample-value").value = "100";
+        demoBtn.textContent = "Demo data loaded";
     } catch (err) {
-        btn.disabled = false;
-        btn.textContent = label;
+        demoBtn.disabled = false;
+        demoBtn.textContent = label;
         alert(`Could not load the demo data (${err.message}). The page must be served over http(s), not opened as a file.`);
     }
 });

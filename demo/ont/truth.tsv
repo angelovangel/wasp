@@ -1,0 +1,16 @@
+sample	contig	pos	ref	alt	fraction	note
+barcode01	pSIM1	1291	G	T	1.0	SNP
+barcode01	pSIM1	1411	AG	A	1.0	1 bp deletion
+barcode01	pSIM1	2551	T	G	1.0	SNP
+barcode02	pSIM1	1301	C	G	1.0	SNP
+barcode02	pSIM1	2091	GT	G	1.0	1 bp deletion
+barcode02	pSIM1	2601	G	C	1.0	SNP
+barcode03	pSIM2	1311	C	A	1.0	SNP
+barcode03	pSIM2	3541	TG	T	1.0	1 bp deletion
+barcode03	pSIM2	5981	A	C	1.0	SNP
+barcode04	pSIM1	1291	G	T	1.0	SNP
+barcode04	pSIM1	1411	AG	A	1.0	1 bp deletion
+barcode04	pSIM1	2551	T	G	1.0	SNP
+barcode04	pSIM2	1311	C	A	1.0	SNP
+barcode04	pSIM2	3541	TG	T	1.0	1 bp deletion
+barcode04	pSIM2	5981	A	C	1.0	SNP

@@ -1,0 +1,12 @@
+sample	contig	pos	ref	alt	fraction	note
+S1	rrsA_16S	401	T	C	1.0	SNP
+S2	rrsA_16S	401	T	C	1.0	SNP
+S2	rrsA_16S	701	T	C	0.15	SNP (other rrn copy)
+S2	rrsA_16S	1151	A	G	0.15	SNP (other rrn copy)
+S3	rrsA_16S	401	T	C	1.0	SNP
+S3	rrsA_16S	701	T	C	0.3	SNP (other rrn copy)
+S3	rrsA_16S	1151	A	G	0.3	SNP (other rrn copy)
+S5	rrsA_16S	251	G	C	0.1	SNP
+S5	rrsA_16S	401	T	C	1.0	SNP
+S6	rrsA_16S	401	T	C	1.0	SNP
+S6	rrsA_16S	981	G	C	0.5	SNP
