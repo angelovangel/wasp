@@ -1783,7 +1783,7 @@ Protein changes in HGVS-like one-letter notation, e.g. p.K12E, p.Q5*, p.L30fs.">
                 `${(f.start + 1).toLocaleString()}–${f.end.toLocaleString()} (${formatBp(f.end - f.start)})` +
                 (f.strand === '+' || f.strand === '-' ? ` · ${f.strand} strand` : '') +
                 (f.blocks ? ` · ${f.blocks.length / 2} exon${f.blocks.length > 2 ? 's' : ''}` : '') +
-                (f.info ? `<br>${escapeHtml(f.info)}` : '') + codonTip(f, Math.floor(bpAtEvent(e, covCanvas)), hit.lane) + '<br><i>click to zoom</i>', e);
+                (f.info ? `<br>${escapeHtml(f.info)}` : '') + codonTip(f, Math.floor(bpAtEvent(e, covCanvas)), hit.lane) + (hit.lane ? '' : '<br><i>click to zoom</i>'), e);
         }
         covCanvas.style.cursor = '';
         if (!counts) {
