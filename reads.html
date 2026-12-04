@@ -65,6 +65,7 @@
             background: var(--panel); color: var(--text); padding: 2px 6px; border-radius: 0;
         }
         button:disabled { opacity: 0.5; cursor: default; }
+        button[aria-pressed=true] { background: #e7f0ff; border-color: var(--accent); }
         label.group { cursor: pointer; }
 
         /* one chip per annotation track */
@@ -89,6 +90,12 @@
         #var-table tbody tr { cursor: pointer; }
         #var-table tbody tr:hover { background: #f1f6ff; }
         #var-table tbody tr.selected { background: #e7f0ff; }
+        #var-table th.eff, #var-table td.eff { text-align: left; }
+        #var-table td.eff { white-space: normal; min-width: 16em; }
+        .eff-high { color: #b02a37; font-weight: 600; }
+        .eff-moderate { color: #b35c00; }
+        .eff-low { color: #2b8a3e; }
+        .eff-modifier { color: var(--muted); }
 
         .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 0.85rem; }
         .legend span { display: inline-flex; align-items: center; gap: 5px; }
@@ -188,6 +195,11 @@ Unticked, they are hidden and left out of depth and variants."><input type="chec
             <div class="group" data-tip="Add BED, GFF3, GTF or GenBank annotation files (optionally .gz), or drop them on the page.
 Each file is a track under the reference; loaded files are remembered for other contig views.">
                 <button id="feat-btn">Features…</button>
+                <button id="show-cds" aria-pressed="false" hidden data-tip="Show the translation of coding sequences (CDS) under their features when zoomed in.
+Codons alternate in shade; the start codon is green, stops (*) red.
+With variants in a CDS, a second lane shows the translation with the table's variants applied:
+orange a changed amino acid, green outline a synonymous change, red a stop, light red codons out of the
+reference frame (after a frameshift); a thin line where the protein no longer reaches. Hover for the effect.">CDS</button>
                 <input type="file" id="feat-file" accept=".bed,.gff,.gff3,.gtf,.gb,.gbk,.gbff,.genbank,.gz,.txt,.tsv" multiple hidden>
                 <span id="feat-note" class="note"></span>
             </div>
@@ -224,7 +236,8 @@ Each file is a track under the reference; loaded files are remembered for other 
             </div>
             <div class="var-table-wrap">
                 <table id="var-table">
-                    <thead><tr><th>Position</th><th>Ref</th><th>Alt</th><th>AF</th><th>Depth</th><th>A</th><th>C</th><th>G</th><th>T</th><th>Del</th><th>Ins</th></tr></thead>
+                    <thead><tr><th>Position</th><th>Ref</th><th>Alt</th><th>AF</th><th>Depth</th><th>A</th><th>C</th><th>G</th><th>T</th><th>Del</th><th>Ins</th><th class="eff" id="eff-th" hidden data-tip="Effect on the annotated features (standard genetic code; table 4 etc. from transl_table).
+Protein changes in HGVS-like one-letter notation, e.g. p.K12E, p.Q5*, p.L30fs.">Effect</th></tr></thead>
                     <tbody></tbody>
                 </table>
             </div>
@@ -267,6 +280,9 @@ Each file is a track under the reference; loaded files are remembered for other 
     // Annotation track
     const FEAT_TOP = 14, FEAT_ROW_H = 20, FEAT_BOX_H = 8;
     const FEAT_STORE_KEY = 'wasp-features';
+    const AA_H = 12;             // translation lane under coding features (CDS button)
+    const AA_MIN_PXPBP = 1;      // …drawn from this zoom (px per bp); letters when a codon is >= 9 px
+    const CDS_STORE_KEY = 'wasp-show-cds';
     const baseColor = b => COL[b] || COL.muted;
 
     const $ = id => document.getElementById(id);
@@ -323,6 +339,8 @@ Each file is a track under the reference; loaded files are remembered for other 
     //     other: other sequence names in the file, type: type shown ('all'),
     //     shown: `all` filtered by type and packed (f.row), rows, y0/h: layout in the top canvas }
     let tracks = [];
+    let showCds = false;      // translation lanes under coding features
+    try { showCds = localStorage.getItem(CDS_STORE_KEY) === '1'; } catch {}
 
     function packTrack(t) {
         t.shown = t.all.filter(f => t.type === 'all' || f.type === t.type).sort((a, b) => a.start - b.start || b.end - a.end);
@@ -336,11 +354,19 @@ Each file is a track under the reference; loaded files are remembered for other 
     }
 
     // Lays the tracks out below the reference; returns their total height
+    const hasCoding = () => tracks.some(t => t.all.some(f => cdsModel(f)));
+    // translation lanes are drawn: CDS on, a reference, and zoomed in far enough
+    const aaLane = () => showCds && !!data?.ref && covCanvas.clientWidth / (view.end - view.start) >= AA_MIN_PXPBP;
     function featTrackH() {
         let y = 0;
+        const lane = aaLane();
         for (const t of tracks) {
             t.y0 = y;
-            t.h = t.shown.length ? FEAT_TOP + t.rows * FEAT_ROW_H : FEAT_TOP + 4;
+            t.lane = lane && t.shown.some(f => cdsModel(f));
+            // a second lane, the translation with the variants, when any shown CDS carries one
+            t.altLane = t.lane && scanDone && vsShown.length > 0 && t.shown.some(f => { const m = cdsModel(f); return m && altModel(f, m); });
+            t.rowH = FEAT_ROW_H + (t.lane ? AA_H : 0) + (t.altLane ? AA_H : 0);
+            t.h = t.shown.length ? FEAT_TOP + t.rows * t.rowH : FEAT_TOP + 4;
             y += t.h;
         }
         return y;
@@ -369,6 +395,11 @@ Each file is a track under the reference; loaded files are remembered for other 
                 `<button data-remove="${i}" data-tip="Remove this track">×</button></span>`;
         }).join('');
         for (const t of tracks) packTrack(t);
+        annIdx = null; // features changed: effects are looked up again
+        const cdsBtn = $('show-cds');
+        cdsBtn.hidden = !hasCoding();
+        cdsBtn.setAttribute('aria-pressed', String(showCds));
+        if (scanDone) updateVariantUI();
     }
 
     function makeTrack(name, source, res, extra = {}) {
@@ -438,13 +469,15 @@ Each file is a track under the reference; loaded files are remembered for other 
         ctx.fillStyle = COL.line;
         ctx.fillRect(0, y0, w, 1);
         ctx.fillStyle = COL.muted;
-        ctx.fillText(t.shown.length ? `${t.name}${t.type !== 'all' ? ` · ${t.type}` : ''}`
+        const zoomNote = showCds && data.ref && !t.lane && t.shown.some(f => cdsModel(f)) ? ' · zoom in for the translation' : '';
+        const laneNote = t.altLane ? ' · translation: reference, then with the variants (AF ≥ cutoff, combined)' : '';
+        ctx.fillText(t.shown.length ? `${t.name}${t.type !== 'all' ? ` · ${t.type}` : ''}${zoomNote}${laneNote}`
             : t.all.length ? `${t.name}: no ${t.type} features`
             : `${t.name}: no features on this contig${t.other.length ? ` (file has ${t.other.slice(0, 3).join(', ')}${t.other.length > 3 ? ', …' : ''})` : ''}`, 6, y0 + 2);
         const lastLabelEnd = new Array(t.rows).fill(-Infinity);
         for (const f of t.shown) {
             if (f.end < view.start || f.start > view.end) continue;
-            const y = y0 + FEAT_TOP + f.row * FEAT_ROW_H;
+            const y = y0 + FEAT_TOP + f.row * t.rowH;
             const x0 = xOf(f.start, w), x1 = xOf(f.end, w);
             const color = f.color || COL.feat;
             ctx.fillStyle = color;
@@ -475,17 +508,180 @@ Each file is a track under the reference; loaded files are remembered for other 
                 }
                 ctx.stroke();
             }
+            const m = t.lane && cdsModel(f);
+            if (m) {
+                drawTranslation(ctx, w, y + FEAT_BOX_H + 1, m);
+                const alt = t.altLane && altModel(f, m);
+                if (alt) { drawAltLane(ctx, w, y + FEAT_BOX_H + 1 + AA_H, f, m, alt); collectLaneMarks(f); }
+            }
             // name below, centred on the visible part, skipped where it would overlap the previous label
             if (f.name) {
+                ctx.font = '10px system-ui, sans-serif';
                 const tw = ctx.measureText(f.name).width;
                 const lx = Math.min(Math.max(0, (vx0 + vx1) / 2 - tw / 2), w - tw);
                 if (tw <= vx1 - vx0 + 30 && lx > lastLabelEnd[f.row] + 4) {
                     ctx.fillStyle = COL.text;
-                    ctx.fillText(f.name, lx, y + FEAT_BOX_H + 1);
+                    ctx.fillText(f.name, lx, y + FEAT_BOX_H + 1 + (t.lane ? AA_H : 0) + (t.altLane ? AA_H : 0));
                     lastLabelEnd[f.row] = lx + tw;
                 }
             }
         }
+    }
+
+    // Amino acids of the coding segments in view, one cell per base, codons in alternating shades
+    // (M green, * red); the letter sits on the codon's middle base when a codon is wide enough.
+    function drawTranslation(ctx, w, y, m) {
+        const pxPerBp = w / (view.end - view.start);
+        const ps = Math.max(0, Math.floor(view.start)), pe = Math.ceil(view.end);
+        const letters = pxPerBp * 3 >= 9;
+        const aaOf = new Map(); // codon index -> amino acid ('' past the end)
+        ctx.font = 'bold 9px ui-monospace, Menlo, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (let s = 0; s < m.segs.length; s++) {
+            const [a0, e0] = m.segs[s];
+            const a = Math.max(a0, ps), e = Math.min(e0, pe);
+            for (let p = a; p < e; p++) {
+                const o = m.offs[s] + p - a0;
+                const cc = (m.rev ? m.len - 1 - o : o) - m.phase;
+                if (cc < 0) continue;
+                const k = Math.floor(cc / 3);
+                let aa = aaOf.get(k);
+                if (aa === undefined) { const cod = cdsCodon(m, data.ref, k); aa = cod ? codonAA(m, cod, k) : ''; aaOf.set(k, aa); }
+                if (!aa) continue;
+                const x0 = xOf(p, w), x1 = xOf(p + 1, w);
+                const mark = (aa === 'M' && k === 0) || aa === '*'; // start and stop codons
+                ctx.fillStyle = mark ? (aa === '*' ? '#c92a2a' : '#2b8a3e') : k % 2 ? '#e9ecef' : '#ced4da';
+                ctx.fillRect(x0, y, x1 - x0 + 0.5, AA_H - 2); // +0.5: no seams between cells
+                if (letters && cc % 3 === 1) {
+                    ctx.fillStyle = mark ? '#fff' : COL.text;
+                    ctx.fillText(aa, (x0 + x1) / 2, y + (AA_H - 2) / 2 + 0.5);
+                }
+            }
+        }
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+    }
+
+    const IMPACT_COL = { high: '#c92a2a', moderate: '#e8590c', low: '#2b8a3e' }; // variant effect colours
+
+    // Index of the first table variant at or after position a
+    function firstVariantFrom(a) {
+        let lo = 0, hi = vsShown.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (vsShown[mid].pos < a) lo = mid + 1; else hi = mid; }
+        return lo;
+    }
+
+    // Effects of the table's variants in view on this coding feature, for the tooltip:
+    // laneMarks entries { f, k (reference codon hit), effs, v }
+    function collectLaneMarks(f) {
+        const a = Math.max(f.start, Math.floor(view.start)) - 1, b = Math.min(f.end, Math.ceil(view.end)) + 1;
+        for (let i = firstVariantFrom(a); i < vsShown.length && vsShown[i].pos < b; i++) {
+            const v = vsShown[i];
+            if (v.alt === '-' && i > 0 && vsShown[i - 1].alt === '-' && vsShown[i - 1].pos === v.pos - 1) continue; // inside a deletion run
+            const effs = variantEffects(v, [f], [], data.ref, v.alt === '-' ? delRun(vsShown, i) : 1).filter(e => e.k >= 0);
+            if (effs.length) laneMarks.push({ f, k: effs[0].k, effs, v });
+        }
+    }
+
+    // Translation of a coding feature with all the table's variants in it applied (one haplotype,
+    // so variants at a low allele frequency are combined too). Inserted bases are unknown (the reads
+    // carry only the length): N, translated as X. Translation stops at the first stop codon.
+    // Returns null if no variant changes the coding sequence, else { codons: [{ aa, cod, srcs, ins }],
+    // last: coding offset of the last translated base }. srcs: the coding offsets of the codon's
+    // reference bases (ins: it holds inserted bases).
+    const altCache = new WeakMap(); // feature -> { vs, alt }
+    function altModel(f, m) {
+        const hit = altCache.get(f);
+        if (hit && hit.vs === vsShown) return hit.alt;
+        const snv = new Map(), del = new Set(), ins = new Map();
+        for (let i = firstVariantFrom(f.start - 1); i < vsShown.length && vsShown[i].pos <= f.end; i++) {
+            const v = vsShown[i];
+            if (v.alt === 'ins') {
+                const c1 = cdsOffset(m, v.pos), c2 = cdsOffset(m, v.pos + 1);
+                if (c1 >= 0 && c2 >= 0 && Math.abs(c1 - c2) === 1) ins.set(Math.min(c1, c2), v.insLen || 0);
+                continue;
+            }
+            const c = cdsOffset(m, v.pos);
+            if (c < 0) continue;
+            if (v.alt === '-') del.add(c); else snv.set(c, m.rev ? COMPLEMENT[v.alt] : v.alt);
+        }
+        let alt = null;
+        if (snv.size || del.size || ins.size) {
+            const bases = [], srcs = [];
+            for (let c = 0; c < m.len; c++) {
+                if (!del.has(c)) {
+                    const r = data.ref[cdsPos(m, c)];
+                    bases.push(snv.get(c) ?? (m.rev ? COMPLEMENT[r] || 'N' : r)); srcs.push(c);
+                }
+                for (let n = ins.get(c) || 0; n > 0; n--) { bases.push('N'); srcs.push(c + 0.5); } // inserted after c
+            }
+            const codons = [];
+            let last = m.phase - 1;
+            for (let i = m.phase; i + 3 <= bases.length; i += 3) {
+                const cod = bases[i] + bases[i + 1] + bases[i + 2], src = srcs.slice(i, i + 3);
+                const aa = codonAA(m, cod, codons.length);
+                codons.push({ aa, cod, srcs: src, ins: src.some(x => x % 1) });
+                last = Math.floor(Math.max(...src));
+                if (aa === '*') break;
+            }
+            alt = { codons, last };
+        }
+        altCache.set(f, { vs: vsShown, alt });
+        return alt;
+    }
+
+    // The translation with the variants, under the reference one. A codon that matches its reference
+    // codon is grey; synonymous change: green outline; missense / X: orange; stop: red; codons out of the
+    // reference frame (after a frameshift, or around an indel): light red. After the (new) stop: a thin
+    // line to the end of the CDS, the part no longer translated.
+    function drawAltLane(ctx, w, y, f, m, alt) {
+        const pxPerBp = w / (view.end - view.start);
+        const ps = Math.floor(view.start) - 1, pe = Math.ceil(view.end) + 1;
+        const letters = pxPerBp * 3 >= 9, h = AA_H - 2;
+        ctx.font = 'bold 9px ui-monospace, Menlo, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const xAt = c => xOf(cdsPos(m, Math.floor(c)) + (c % 1 ? (m.rev ? 0 : 1) : 0), w); // inserted: at the junction
+        for (let k = 0; k < alt.codons.length; k++) {
+            const { aa, cod, srcs, ins } = alt.codons[k];
+            const real = srcs.filter(c => c % 1 === 0);
+            const gps = (real.length ? real : srcs).map(c => cdsPos(m, Math.floor(c)));
+            if (Math.max(...gps) < ps || Math.min(...gps) > pe) continue;
+            // in frame: three consecutive reference bases that are a reference codon
+            const inFrame = !ins && real.length === 3 && real[1] === real[0] + 1 && real[2] === real[0] + 2 && (real[0] - m.phase) % 3 === 0;
+            const rk = inFrame ? (real[0] - m.phase) / 3 : -1;
+            const rc = inFrame ? cdsCodon(m, data.ref, rk) : null;
+            const ra = rc ? codonAA(m, rc, rk) : null;
+            let fill, outline = null, text = COL.text;
+            if (aa === '*' && ra !== '*') { fill = IMPACT_COL.high; text = '#fff'; }
+            else if (inFrame && ra === aa) {
+                const mark = (rk === 0 && aa === 'M') || aa === '*'; // start and stop, as in the reference lane
+                fill = mark ? (aa === '*' ? '#c92a2a' : '#2b8a3e') : rk % 2 ? '#e9ecef' : '#ced4da';
+                if (mark) text = '#fff';
+                if (rc !== cod) outline = IMPACT_COL.low;
+            }
+            else if (inFrame) { fill = IMPACT_COL.moderate; text = '#fff'; }
+            else { fill = aa === 'X' ? IMPACT_COL.moderate : '#ffc9c9'; if (aa === 'X') text = '#fff'; }
+            ctx.fillStyle = fill;
+            if (real.length) for (const c of real) { const x0 = xAt(c); ctx.fillRect(x0, y, pxPerBp + 0.5, h); }
+            else { const x = xAt(srcs[0]); ctx.fillRect(x - 2, y, 4, h); } // only inserted bases: a sliver at the junction
+            const xs = gps.map(g => xOf(g, w));
+            const x0 = Math.min(...xs), x1 = Math.max(...xs) + pxPerBp;
+            if (outline) { ctx.strokeStyle = outline; ctx.lineWidth = 2; ctx.strokeRect(x0 + 1, y + 1, Math.max(1, x1 - x0 - 2), h - 2); }
+            if (letters && x1 - x0 >= 7) { ctx.fillStyle = text; ctx.fillText(aa, (x0 + x1) / 2, y + h / 2 + 0.5); }
+        }
+        // not translated any more (after a premature stop)
+        if (alt.last < m.len - 1) {
+            ctx.fillStyle = COL.muted;
+            for (let c = alt.last + 1; c < m.len; c++) {
+                const g = cdsPos(m, c);
+                if (g < ps || g > pe) continue;
+                ctx.fillRect(xOf(g, w), y + h / 2, pxPerBp + 0.5, 1);
+            }
+        }
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
     }
 
     // Feature under the mouse on the top canvas (null outside the annotation tracks)
@@ -494,11 +690,14 @@ Each file is a track under the reference; loaded files are remembered for other 
         const yy = e.clientY - rect.top - TRACKS_Y;
         const t = tracks.find(t => yy >= t.y0 && yy < t.y0 + t.h);
         if (!t || yy < t.y0 + FEAT_TOP) return null;
-        const row = Math.floor((yy - t.y0 - FEAT_TOP) / FEAT_ROW_H);
+        const row = Math.floor((yy - t.y0 - FEAT_TOP) / t.rowH);
         const bp = bpAtEvent(e, covCanvas);
         const tol = (view.end - view.start) / rect.width * 2;
         const f = t.shown.find(f => f.row === row && bp >= f.start - tol && bp <= f.end + tol);
-        return f ? { f, track: t } : null;
+        if (!f) return null;
+        const dy = yy - t.y0 - FEAT_TOP - row * t.rowH - FEAT_BOX_H - 1; // 0 at the top of the lanes
+        const lane = t.lane && dy >= 0 && dy < AA_H ? 'ref' : t.altLane && dy >= AA_H && dy < 2 * AA_H ? 'alt' : null;
+        return { f, track: t, lane };
     }
     const inFeatureTrack = e => tracks.length && e.clientY - covCanvas.getBoundingClientRect().top >= TRACKS_Y;
 
@@ -675,6 +874,7 @@ Each file is a track under the reference; loaded files are remembered for other 
     }
 
     function drawTopTracks() {
+        laneMarks = [];
         const topH = TRACKS_Y + featTrackH();
         const { ctx, w } = setupCanvas(covCanvas, topH);
         const L = data.contig.length;
@@ -1204,8 +1404,59 @@ Each file is a track under the reference; loaded files are remembered for other 
 
     const shownVariants = () => variants.filter(v => v.af >= minAF);
 
+    // ---- variant effects on the annotation ----
+    // All features of all tracks (duplicates across tracks once), sorted by start
+    let annIdx = null;
+    let vsShown = [];   // the table's variants (sorted by position), for the translation lanes
+    let laneMarks = []; // variant effects drawn in the lanes: { f, k, effs } (for the tooltip)
+    function annIndex() {
+        if (annIdx) return annIdx;
+        const seen = new Set(), feats = [];
+        for (const t of tracks) for (const f of t.all) {
+            const key = `${f.start}:${f.end}:${f.strand}:${f.type}:${f.name}:${f.blocks || ''}`;
+            if (!seen.has(key)) { seen.add(key); feats.push(f); }
+        }
+        feats.sort((a, b) => a.start - b.start);
+        let maxLen = 0;
+        for (const f of feats) maxLen = Math.max(maxLen, f.end - f.start);
+        return (annIdx = { feats, maxLen });
+    }
+    // Features overlapping [a, b)
+    function featuresIn(a, b) {
+        const { feats, maxLen } = annIndex();
+        let lo = 0, hi = feats.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (feats[mid].start < b) lo = mid + 1; else hi = mid; }
+        const out = [];
+        for (let i = lo - 1; i >= 0 && feats[i].start > a - maxLen; i--) if (feats[i].end > a) out.push(feats[i]);
+        return out.reverse();
+    }
+    // Length of the run of adjacent deletion rows starting at index i of `vs` (merged as in the VCF)
+    function delRun(vs, i) {
+        let j = i;
+        while (j + 1 < vs.length && vs[j + 1].alt === '-' && vs[j + 1].pos === vs[j].pos + 1) j++;
+        return vs[j].pos - vs[i].pos + 1;
+    }
+    // Effects of the variant at index i of `vs` (null without annotation or reference). A deletion
+    // row inside a run gets the effect of the whole run (from its first base).
+    function effectsOf(vs, i) {
+        if (!tracks.length || !data.ref || !annIndex().feats.length) return null;
+        let v = vs[i], len = 1;
+        if (v.alt === '-') {
+            let s = i;
+            while (s > 0 && vs[s - 1].alt === '-' && vs[s - 1].pos === vs[s].pos - 1) s--;
+            v = vs[s]; len = delRun(vs, s);
+        }
+        const end = v.pos + (v.alt === '-' ? len : v.alt === 'ins' ? 2 : 1);
+        const over = featuresIn(v.pos, end);
+        const near = over.length ? [] : featuresIn(v.pos - UPSTREAM_BP, v.pos + UPSTREAM_BP + 1);
+        return variantEffects(v, over, near, data.ref, len);
+    }
+    const effectText = e => `${e.gene ? `${e.gene}: ` : ''}${e.kind}${e.change ? ` ${e.change}` : ''}`;
+    const effectsText = effs => effs ? [...new Set(effs.map(effectText))].join('; ') : '';
+
     function updateVariantUI() {
         const vs = shownVariants();
+        vsShown = vs;
         shownIndex = new Map();
         for (const v of vs) {
             const m = shownIndex.get(v.pos) || { snv: null, ins: false };
@@ -1218,14 +1469,23 @@ Each file is a track under the reference; loaded files are remembered for other 
               (scanFull ? ', all reads' : `, loaded reads only (${scanNote})`)
             : 'Variants: scanning…';
         for (const id of ['prev-var', 'next-var', 'dl-var-csv', 'dl-var-vcf']) $(id).disabled = !done || !vs.length;
-        const rowsHtml = vs.slice(0, MAX_TABLE_ROWS).map(v =>
+        const annotated = tracks.length > 0 && !!data?.ref;
+        $('eff-th').hidden = !annotated;
+        const effCell = i => {
+            if (!annotated) return '';
+            const effs = effectsOf(vs, i) || [];
+            const seen = new Set();
+            return '<td class="eff">' + effs.filter(e => !seen.has(effectText(e)) && seen.add(effectText(e))).map(e =>
+                `<span class="eff-${e.impact}"${e.codons ? ` title="${escapeHtml(`codon ${e.codons}`)}"` : ''}>${escapeHtml(effectText(e))}</span>`).join('<br>') + '</td>';
+        };
+        const rowsHtml = vs.slice(0, MAX_TABLE_ROWS).map((v, i) =>
             `<tr data-pos="${v.pos}"${selectedVar === v.pos ? ' class="selected"' : ''}>` +
             `<td>${(v.pos + 1).toLocaleString()}</td><td>${v.ref}</td>` +
             (v.alt === 'ins'
                 ? `<td style="color:${COL.ins};font-weight:700" title="insertion after this base; median length">ins ${v.insLen} bp</td>`
                 : `<td style="color:${v.alt === '-' ? COL.del : baseColor(v.alt)};font-weight:700">${v.alt === '-' ? 'del' : v.alt}</td>`) +
-            `<td>${v.af.toFixed(2)}</td><td>${v.depth}</td><td>${v.A}</td><td>${v.C}</td><td>${v.G}</td><td>${v.T}</td><td>${v.del}</td><td>${v.ins}</td></tr>`);
-        if (vs.length > MAX_TABLE_ROWS) rowsHtml.push(`<tr><td colspan="11" style="text-align:left;color:${COL.muted}">… ${(vs.length - MAX_TABLE_ROWS).toLocaleString()} more (included in CSV/VCF)</td></tr>`);
+            `<td>${v.af.toFixed(2)}</td><td>${v.depth}</td><td>${v.A}</td><td>${v.C}</td><td>${v.G}</td><td>${v.T}</td><td>${v.del}</td><td>${v.ins}</td>${effCell(i)}</tr>`);
+        if (vs.length > MAX_TABLE_ROWS) rowsHtml.push(`<tr><td colspan="${annotated ? 12 : 11}" style="text-align:left;color:${COL.muted}">… ${(vs.length - MAX_TABLE_ROWS).toLocaleString()} more (included in CSV/VCF)</td></tr>`);
         $('var-table').tBodies[0].innerHTML = rowsHtml.join('');
     }
 
@@ -1275,11 +1535,19 @@ Each file is a track under the reference; loaded files are remembered for other 
     const safeName = () => `${data.sample ? data.sample + '_' : ''}${data.contig.name}`.replace(/[^\w.-]+/g, '_');
 
     function variantsCsv() {
-        const lines = ['contig,position,ref,alt,ins_len,af,depth,alt_reads,A,C,G,T,del,ins'];
-        for (const v of shownVariants()) {
-            lines.push([data.contig.name, v.pos + 1, v.ref, v.alt === '-' ? 'del' : v.alt, v.alt === 'ins' ? v.insLen : '',
-                v.af.toFixed(3), v.depth, v.n, v.A, v.C, v.G, v.T, v.del, v.ins].join(','));
-        }
+        const vs = shownVariants();
+        const annotated = tracks.length > 0 && !!data.ref;
+        const csvField = t => /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+        const lines = ['contig,position,ref,alt,ins_len,af,depth,alt_reads,A,C,G,T,del,ins' + (annotated ? ',effect,codons' : '')];
+        vs.forEach((v, i) => {
+            const row = [data.contig.name, v.pos + 1, v.ref, v.alt === '-' ? 'del' : v.alt, v.alt === 'ins' ? v.insLen : '',
+                v.af.toFixed(3), v.depth, v.n, v.A, v.C, v.G, v.T, v.del, v.ins];
+            if (annotated) {
+                const effs = effectsOf(vs, i) || [];
+                row.push(csvField(effectsText(effs)), csvField([...new Set(effs.map(e => e.codons).filter(Boolean))].join('; ')));
+            }
+            lines.push(row.join(','));
+        });
         downloadText(lines.join('\n') + '\n', `${safeName()}_variants.csv`, 'text/csv');
     }
 
@@ -1298,12 +1566,21 @@ Each file is a track under the reference; loaded files are remembered for other 
             '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of structural variant">',
             '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Insertion length (median over the supporting reads)">',
             '##ALT=<ID=INS,Description="Insertion after the reference base">',
+            '##INFO=<ID=EFFECT,Number=.,Type=String,Description="Effect on the annotated features: feature|effect|protein change|codons">',
             '#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO'
         ];
         const vs = shownVariants();
+        // INFO values may not hold spaces, commas, semicolons or '='
+        const vcfText = t => t.replace(/[\s,;=|]+/g, '_');
+        const effInfo = i => {
+            const effs = effectsOf(vs, i);
+            if (!effs) return '';
+            const items = [...new Set(effs.map(e => [e.gene, e.kind, e.change, e.codons].map(vcfText).join('|')))];
+            return `;EFFECT=${items.join(',')}`;
+        };
         for (let i = 0; i < vs.length; i++) {
             const v = vs[i];
-            const info = `DP=${v.depth};AC=${v.n};AF=${v.af.toFixed(3)}`;
+            const info = `DP=${v.depth};AC=${v.n};AF=${v.af.toFixed(3)}${effInfo(i)}`;
             if (v.alt === 'ins') { out.push(`${c.name}\t${v.pos + 1}\t.\t${v.ref}\t<INS>\t.\tPASS\tSVTYPE=INS;SVLEN=${v.insLen};${info}`); continue; }
             if (v.alt !== '-') { out.push(`${c.name}\t${v.pos + 1}\t.\t${v.ref}\t${v.alt}\t.\tPASS\t${info}`); continue; }
             let j = i;
@@ -1463,6 +1740,35 @@ Each file is a track under the reference; loaded files are remembered for other 
         return `${which} · ${r.flag & 0x2 ? 'proper pair' : 'not a proper pair'} · ${mate}${insert}`;
     }
 
+    // Tooltip line for a coding feature: the codon and amino acid at genome position p
+    const AA3 = { A: 'Ala', R: 'Arg', N: 'Asn', D: 'Asp', C: 'Cys', Q: 'Gln', E: 'Glu', G: 'Gly', H: 'His', I: 'Ile', L: 'Leu',
+        K: 'Lys', M: 'Met', F: 'Phe', P: 'Pro', S: 'Ser', T: 'Thr', W: 'Trp', Y: 'Tyr', V: 'Val', '*': 'stop', X: '?' };
+    function codonTip(f, p, lane) {
+        const m = cdsModel(f);
+        if (!m || !data.ref) return '';
+        const c = cdsOffset(m, p) - m.phase;
+        if (c < 0) return m.segs.length > 1 || f.thick ? '<br>not coding here' : '';
+        const k = Math.floor(c / 3), cod = cdsCodon(m, data.ref, k);
+        if (!cod) return '';
+        const aa = codonAA(m, cod, k);
+        const hits = laneMarks.filter(x => x.f === f && x.k === k).map(x => {
+            const v = x.v, alt = v.alt === 'ins' ? `ins ${v.insLen} bp` : v.alt === '-' ? 'del' : `${v.ref}>${v.alt}`;
+            return x.effs.map(e => `<br><b style="color:${{ high: '#ff8787', moderate: '#ffa94d', low: '#8ce99a' }[e.impact] || 'inherit'}">${(v.pos + 1).toLocaleString()} ${alt} · AF ${v.af.toFixed(2)}: ` +
+                `${escapeHtml(e.kind)}${e.change ? ` ${escapeHtml(e.change)}` : ''}${e.codons ? ` (${e.codons})` : ''}</b>`).join('');
+        }).join('');
+        let altLine = '';
+        const alt = lane === 'alt' && altModel(f, m);
+        if (alt) {
+            const c0 = cdsOffset(m, p);
+            const ak = alt.codons.findIndex(x => x.srcs.includes(c0));
+            const x = alt.codons[ak];
+            altLine = x ? `<br>with the variants: codon ${(ak + 1).toLocaleString()}: ${x.cod} → ${AA3[x.aa] || x.aa} (${x.aa})` +
+                (alt.last < m.len - 1 ? ` · protein ends at ${alt.codons.length.toLocaleString()} aa` : '')
+                : c0 > alt.last ? `<br>with the variants: not translated (stop at codon ${alt.codons.length.toLocaleString()})` : '';
+        }
+        return `<br>codon ${(k + 1).toLocaleString()} of ${Math.floor((m.len - m.phase) / 3).toLocaleString()}: ${cod} → ${AA3[aa] || aa} (${aa})${altLine}${hits}`;
+    }
+
     // Coverage/reference hover: base counts at that position
     covCanvas.addEventListener('mousemove', e => {
         if (sel?.active) return;
@@ -1477,7 +1783,7 @@ Each file is a track under the reference; loaded files are remembered for other 
                 `${(f.start + 1).toLocaleString()}–${f.end.toLocaleString()} (${formatBp(f.end - f.start)})` +
                 (f.strand === '+' || f.strand === '-' ? ` · ${f.strand} strand` : '') +
                 (f.blocks ? ` · ${f.blocks.length / 2} exon${f.blocks.length > 2 ? 's' : ''}` : '') +
-                (f.info ? `<br>${escapeHtml(f.info)}` : '') + '<br><i>click to zoom</i>', e);
+                (f.info ? `<br>${escapeHtml(f.info)}` : '') + codonTip(f, Math.floor(bpAtEvent(e, covCanvas)), hit.lane) + '<br><i>click to zoom</i>', e);
         }
         covCanvas.style.cursor = '';
         if (!counts) {
@@ -1616,6 +1922,12 @@ Each file is a track under the reference; loaded files are remembered for other 
 
     // Annotation upload: button, file picker (several files at once), or drag-and-drop anywhere on the page
     $('feat-btn').addEventListener('click', () => $('feat-file').click());
+    $('show-cds').addEventListener('click', e => {
+        showCds = !showCds;
+        e.currentTarget.setAttribute('aria-pressed', String(showCds));
+        try { localStorage.setItem(CDS_STORE_KEY, showCds ? '1' : '0'); } catch {}
+        if (data) drawTopTracks();
+    });
     $('feat-file').addEventListener('change', e => {
         if (e.target.files.length && data) readFeatureFiles([...e.target.files]);
         e.target.value = ''; // allow re-picking the same file

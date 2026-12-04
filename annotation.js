@@ -1,7 +1,9 @@
 // Annotation reading, shared by the main page and the reads view. Plain script: defines globals.
 //   GenBank: reference -> FASTA + features (main page); GenBank feature files (reads view)
 //   BED / BED12, GFF3, GTF: annotation tracks in the reads view (parseFeatures)
-// Feature records: { start, end (0-based half-open), strand, type, name, info, blocks?, thick?, color? }
+// Feature records: { start, end (0-based half-open), strand, type, name, info, blocks?, thick?, color?,
+//   coding? (translated: CDS, or a transcript with CDS parts), phase? (bases before the first
+//   codon, at the 5' end), table? (genetic code, NCBI transl_table) }
 
 // GFF types describing the whole sequence, not a feature: left out of the tracks
 const FEAT_SKIP_TYPES = new Set(['region', 'chromosome', 'contig', 'supercontig', 'scaffold', 'source', 'databank_entry']);
@@ -30,6 +32,11 @@ function genbankFeature(type, loc, q, L) {
         name: q.gene || q.locus_tag || q.label || q.standard_name || q.product || type,
         info: q.product || q.note || ''
     };
+    if (type === 'CDS') {
+        base.coding = true;
+        if (/^[23]$/.test(q.codon_start || '')) base.phase = +q.codon_start - 1;
+        if (q.transl_table) base.table = parseInt(q.transl_table, 10);
+    }
     const covered = parts.reduce((t, [a, b]) => t + b - a, 0);
     const end = Math.max(...parts.map(p => p[1]));
     // a join across the origin of a circular sequence (e.g. join(9000..10000,1..200)): draw the pieces
@@ -212,6 +219,11 @@ function parseFeatures(text, filename, contig, contigLength) {
                 parents: gtf ? (f[2] === 'transcript' ? [] : [a.transcript_id]) : (a.Parent ? a.Parent.split(',') : []),
                 gtf
             };
+            if (f[2] === 'CDS') {
+                feat.coding = true;
+                if (/^[12]$/.test(f[7])) feat.phase = +f[7];
+                if (a.transl_table) feat.table = parseInt(a.transl_table, 10);
+            }
         } else {
             feat = { start: parseInt(f[1], 10), end: parseInt(f[2], 10), strand: f[5] || '.', type: 'BED', name: f[3] || '', info: '' };
             if (f[8] && /^\d+,\d+,\d+$/.test(f[8]) && f[8] !== '0,0,0') feat.color = `rgb(${f[8]})`;
@@ -225,6 +237,7 @@ function parseFeatures(text, filename, contig, contigLength) {
             const ts = parseInt(f[6], 10), te = parseInt(f[7], 10);
             if (f.length >= 8 && te >= ts) {
                 feat.thick = [ts, te];
+                if (f.length >= 12 && te > ts) feat.coding = true; // BED12 with a coding part (genePred-like)
                 if (!feat.blocks) feat.blocks = [feat.start, feat.end]; // single exon: drawn by the block path
             }
         }
@@ -278,6 +291,11 @@ function groupExons(feats) {
         parent.end = Math.max(parent.end, blocks[blocks.length - 1]);
         if (k.CDS.length) {
             parent.thick = [Math.min(...k.CDS.map(c => c.start)), Math.max(...k.CDS.map(c => c.end))];
+            parent.coding = true;
+            // phase of the CDS part at the 5' end of the transcript
+            const first = k.CDS.reduce((x, c) => (parent.strand === '-' ? c.end > x.end : c.start < x.start) ? c : x);
+            if (first.phase) parent.phase = first.phase;
+            if (first.table) parent.table = first.table;
             if (!parent.info) parent.info = k.CDS.find(c => c.info)?.info || '';
         }
         for (const p of k.all) drop.add(p);
@@ -288,4 +306,146 @@ function groupExons(feats) {
         if (p?.color) f.color = p.color;
     }
     return feats.filter(f => !drop.has(f)).concat(added);
+}
+
+// ---- coding sequences: translation and variant effects (reads view) ----
+// Standard genetic code (NCBI table 1; table 11, bacteria, has the same amino acids)
+const CODON_AA = (() => {
+    const aa = 'FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG', b = 'TCAG', m = new Map();
+    let i = 0;
+    for (const x of b) for (const y of b) for (const z of b) m.set(x + y + z, aa[i++]);
+    return m;
+})();
+// tables that read TGA as Trp (4: Mycoplasma/Spiroplasma, 2/3/5/9/13/14/21: mitochondria)
+const TGA_TRP = new Set([2, 3, 4, 5, 9, 13, 14, 21]);
+const START_CODONS = new Set(['ATG', 'GTG', 'TTG']); // translated as M when they open the CDS
+const COMPLEMENT = { A: 'T', C: 'G', G: 'C', T: 'A' };
+
+// Coding model of a feature, cached on it (null if not coding):
+//   segs: coding segments in genome order [[a, b), ...], offs: coding offset at each segment's
+//   start, len: coding length, rev: minus strand, phase: bases before the first codon, table
+function cdsModel(f) {
+    if (f._cds !== undefined) return f._cds;
+    let m = null;
+    if (f.coding) {
+        const b = f.blocks || [f.start, f.end];
+        const [t0, t1] = f.thick || [f.start, f.end];
+        const segs = [], offs = [];
+        let len = 0;
+        for (let i = 0; i < b.length; i += 2) {
+            const a = Math.max(b[i], t0), e = Math.min(b[i + 1], t1);
+            if (e > a) { segs.push([a, e]); offs.push(len); len += e - a; }
+        }
+        const phase = f.phase || 0;
+        if (len - phase >= 3) m = { segs, offs, len, rev: f.strand === '-', phase, table: f.table || 1 };
+    }
+    Object.defineProperty(f, '_cds', { value: m, configurable: true }); // not enumerable: not copied or saved
+    return m;
+}
+
+// Coding offset of genome position p, counted in the direction of translation (-1: not coding)
+function cdsOffset(m, p) {
+    for (let k = 0; k < m.segs.length; k++) {
+        const [a, e] = m.segs[k];
+        if (p >= a && p < e) { const o = m.offs[k] + p - a; return m.rev ? m.len - 1 - o : o; }
+    }
+    return -1;
+}
+// Genome position of coding offset c
+function cdsPos(m, c) {
+    const o = m.rev ? m.len - 1 - c : c;
+    let k = m.segs.length - 1;
+    while (k > 0 && m.offs[k] > o) k--;
+    return m.segs[k][0] + o - m.offs[k];
+}
+// Codon k (0-based) as read by the ribosome, from the reference sequence; null past the end
+function cdsCodon(m, ref, k) {
+    const c0 = m.phase + 3 * k;
+    if (k < 0 || c0 + 3 > m.len) return null;
+    let s = '';
+    for (let j = 0; j < 3; j++) {
+        const b = ref[cdsPos(m, c0 + j)];
+        s += m.rev ? (COMPLEMENT[b] || 'N') : b;
+    }
+    return s;
+}
+// Amino acid of a codon ('X' with ambiguous bases); the first codon of a complete CDS is M
+function codonAA(m, codon, k) {
+    if (k === 0 && m.phase === 0 && START_CODONS.has(codon)) return 'M';
+    if (codon === 'TGA' && TGA_TRP.has(m.table)) return 'W';
+    return CODON_AA.get(codon) || 'X';
+}
+
+// Effects of a variant on the features `feats` that overlap it (the caller finds them), and
+// `near`: coding features whose start is close downstream (for 'upstream').
+// v: { pos, alt: base | '-' (deletion of the bases [pos, pos + delLen)) | 'ins' (insLen bases after pos) }
+// Returns [{ gene, kind, impact: 'high' | 'moderate' | 'low' | 'modifier', change ('p.K12E'), codons ('AAG>GAG'),
+//   k (0-based codon hit, -1 if none), aa (amino acid after the change, or 'fs' / 'del' / 'ins' / '?') }]
+const UPSTREAM_BP = 200;
+function variantEffects(v, feats, near, ref, delLen = 1) {
+    const out = [];
+    const add = (f, kind, impact, change = '', codons = '', k = -1, aa = '') => out.push({ gene: f.name || f.type, kind, impact, change, codons, k, aa });
+    for (const f of feats) {
+        const m = cdsModel(f);
+        if (!m) continue;
+        const aaAt = c => { const k = Math.floor((c - m.phase) / 3), cod = cdsCodon(m, ref, k); return cod ? codonAA(m, cod, k) : '?'; };
+        if (v.alt === 'ins') {
+            const c1 = cdsOffset(m, v.pos), c2 = cdsOffset(m, v.pos + 1);
+            if (c1 < 0 || c2 < 0 || Math.abs(c1 - c2) !== 1) continue; // not between two coding bases
+            const c = Math.max(c1, c2); // first coding base after the insertion
+            if (c - m.phase < 0) { add(f, 'coding, incomplete codon', 'moderate'); continue; }
+            const k = Math.floor((c - m.phase) / 3), n = v.insLen || 0;
+            if (n % 3) add(f, `frameshift (+${n} bp)`, 'high', `p.${aaAt(c)}${k + 1}fs`, '', k, 'fs');
+            else add(f, `in-frame insertion (+${n} bp)`, 'moderate', `p.${k + 1}ins${n / 3}`, '', k, 'ins');
+            continue;
+        }
+        if (v.alt === '-') {
+            const cs = [];
+            for (let p = v.pos; p < v.pos + delLen; p++) { const c = cdsOffset(m, p); if (c >= 0) cs.push(c); }
+            if (!cs.length) continue;
+            const c = Math.min(...cs), k = Math.floor((c - m.phase) / 3);
+            if (c - m.phase < 0) { add(f, 'coding, incomplete codon', 'moderate'); continue; }
+            if (k === 0 && m.phase === 0) add(f, `start lost (−${cs.length} bp)`, 'high', 'p.M1?', '', k, '?');
+            else if (cs.length % 3) add(f, `frameshift (−${cs.length} bp)`, 'high', `p.${aaAt(c)}${k + 1}fs`, '', k, 'fs');
+            else add(f, `in-frame deletion (−${cs.length} bp)`, 'moderate', `p.${aaAt(c)}${k + 1}del${cs.length > 3 ? `${cs.length / 3}` : ''}`, '', k, 'del');
+            continue;
+        }
+        const c = cdsOffset(m, v.pos);
+        if (c < 0) continue;
+        if (c - m.phase < 0) { add(f, 'coding, incomplete codon', 'moderate'); continue; }
+        const k = Math.floor((c - m.phase) / 3), j = (c - m.phase) % 3;
+        const refC = cdsCodon(m, ref, k);
+        if (!refC) { add(f, 'coding, incomplete codon', 'moderate'); continue; }
+        const altC = refC.slice(0, j) + (m.rev ? COMPLEMENT[v.alt] : v.alt) + refC.slice(j + 1);
+        const codons = `${refC}>${altC}`;
+        const ra = codonAA(m, refC, k);
+        if (k === 0 && m.phase === 0 && START_CODONS.has(refC)) {
+            if (START_CODONS.has(altC)) add(f, 'synonymous (start codon)', 'low', 'p.M1=', codons, k, 'M');
+            else add(f, 'start lost', 'high', 'p.M1?', codons, k, '?');
+            continue;
+        }
+        const aa = codonAA(m, altC, k);
+        if (aa === ra) add(f, 'synonymous', 'low', `p.${ra}${k + 1}=`, codons, k, aa);
+        else if (aa === '*') add(f, 'nonsense', 'high', `p.${ra}${k + 1}*`, codons, k, aa);
+        else if (ra === '*') add(f, 'stop lost', 'high', `p.*${k + 1}${aa}ext`, codons, k, aa);
+        else add(f, 'missense', 'moderate', `p.${ra}${k + 1}${aa}`, codons, k, aa);
+    }
+    if (out.length) return out;
+    // not in a coding part: intron/UTR of a coding feature, another feature, upstream of a CDS
+    for (const f of feats) {
+        if (!cdsModel(f)) continue;
+        const inBlock = !f.blocks || f.blocks.some((b, i) => i % 2 === 0 && v.pos >= b && v.pos < f.blocks[i + 1]);
+        add(f, inBlock ? 'UTR' : 'intron', 'modifier');
+    }
+    if (out.length) return out;
+    const other = feats.filter(f => f.type !== 'gene');
+    for (const f of (other.length ? other : feats)) add(f, f.type === 'BED' ? 'in feature' : `in ${f.type}`, 'modifier');
+    if (out.length) return out;
+    for (const f of near) {
+        const m = cdsModel(f);
+        if (!m) continue;
+        const d = m.rev ? v.pos - (f.end - 1) : f.start - v.pos;
+        if (d > 0 && d <= UPSTREAM_BP) add(f, `upstream (−${d} bp)`, 'modifier');
+    }
+    return out.length ? out : [{ gene: '', kind: 'intergenic', impact: 'modifier', change: '', codons: '' }];
 }
